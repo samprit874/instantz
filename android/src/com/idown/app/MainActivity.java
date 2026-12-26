@@ -1054,7 +1054,7 @@ public class MainActivity extends Activity {
                     if (res.items.isEmpty()) {
                         String msg = MediaResolver.KIND_STORY.equals(parsed.kind)
                             ? "Stories require sign-in on Instagram and cannot be fetched publicly"
-                            : "No public media exposed for this link";
+                            : "Instagram withheld this post publicly (it may be private, login-gated, restricted, or have embedding disabled)";
                         setStatus(msg, AMBER, false);
                         return;
                     }
@@ -1637,7 +1637,7 @@ public class MainActivity extends Activity {
         pageContainer.addView(limits);
 
         vSpace(pageContainer, 20);
-        pageContainer.addView(text("instantz 2.2 · Local · Ad-free", 12, TEXT_MUTED, false));
+        pageContainer.addView(text("instantz 2.3 · Local · Ad-free", 12, TEXT_MUTED, false));
         addCopyrightFooter(pageContainer);
     }
 
