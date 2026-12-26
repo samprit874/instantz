@@ -81,7 +81,6 @@ public class MainActivity extends Activity {
         CAT_ALL,
         MediaResolver.KIND_REEL,
         MediaResolver.KIND_POST,
-        MediaResolver.KIND_STORY,
         MediaResolver.KIND_PROFILE
     };
 
@@ -926,7 +925,6 @@ public class MainActivity extends Activity {
         switch (cat) {
             case MediaResolver.KIND_REEL: return "Reels";
             case MediaResolver.KIND_POST: return "Posts";
-            case MediaResolver.KIND_STORY: return "Stories";
             case MediaResolver.KIND_PROFILE: return "Profiles";
             default: return "All";
         }
@@ -936,7 +934,6 @@ public class MainActivity extends Activity {
         switch (cat) {
             case MediaResolver.KIND_REEL: return "https://instagram.com/reel/...";
             case MediaResolver.KIND_POST: return "https://instagram.com/p/...";
-            case MediaResolver.KIND_STORY: return "https://instagram.com/stories/user/id";
             case MediaResolver.KIND_PROFILE: return "https://instagram.com/username/";
             default: return "https://instagram.com/reel/...";
         }
@@ -948,12 +945,10 @@ public class MainActivity extends Activity {
                 return "Paste a public reel URL to fetch its MP4 video via embed metadata";
             case MediaResolver.KIND_POST:
                 return "Paste a post URL to save single photos, videos or every carousel slide";
-            case MediaResolver.KIND_STORY:
-                return "Paste a story link. Private or login-gated stories cannot be accessed";
             case MediaResolver.KIND_PROFILE:
-                return "Paste a profile link to save the publicly exposed profile photo";
+                return "Paste a profile link to view bio, stats and save the profile photo";
             default:
-                return "Paste a reel, post, story or profile URL to save it to Downloads";
+                return "Paste a reel, post or profile URL to save it to Downloads";
         }
     }
 
@@ -1034,9 +1029,10 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // Keep category selector aligned with the actual pasted link
-        if (!CAT_ALL.equals(activeCategory) && !activeCategory.equals(parsed.kind)) {
-            selectCategory(parsed.kind, false);
+        // Keep category selector aligned with the actual pasted link (stories map to Profiles)
+        String targetCat = MediaResolver.KIND_STORY.equals(parsed.kind) ? MediaResolver.KIND_PROFILE : parsed.kind;
+        if (!CAT_ALL.equals(activeCategory) && !activeCategory.equals(targetCat)) {
+            selectCategory(targetCat, false);
         }
 
         hideKeyboard();
@@ -1099,11 +1095,133 @@ public class MainActivity extends Activity {
         return images + " photos ready";
     }
 
+    private LinearLayout buildProfileStat(String value, String label) {
+        LinearLayout col = column();
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView num = text(value != null && !value.isEmpty() ? value : "—", 18, TEXT_PRIMARY, true);
+        num.setFontFeatureSettings("tnum");
+        col.addView(num, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        vSpace(col, 2);
+        col.addView(text(label, 12, TEXT_MUTED, false), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return col;
+    }
+
+    private void renderProfileResult(MediaResolver.Result res) {
+        MediaResolver.ProfileInfo info = res.profile;
+        String username = res.ownerUsername != null ? res.ownerUsername : "profile";
+        String displayName = (info != null && info.fullName != null && !info.fullName.isEmpty()) ? info.fullName : username;
+
+        // Profile overview card
+        LinearLayout card = column();
+        card.setBackground(box(BG_CARD, 16, LINE));
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        // Header: Avatar + Name/@username + tag
+        LinearLayout top = row();
+        ImageView avatar = new ImageView(this);
+        avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        avatar.setBackground(box(BG_RAISED, 32, LINE));
+        avatar.setClipToOutline(true);
+        avatar.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        top.addView(avatar, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        if (!res.items.isEmpty()) {
+            loadThumbnail(res.items.get(0).url, avatar);
+        }
+
+        hSpace(top, 14);
+        LinearLayout nameCol = column();
+        TextView fullTv = text(displayName, 17, TEXT_PRIMARY, true);
+        fullTv.setSingleLine(true);
+        fullTv.setEllipsize(TextUtils.TruncateAt.END);
+        nameCol.addView(fullTv);
+        vSpace(nameCol, 3);
+        TextView handleTv = text("@" + username, 13, TEXT_MUTED, false);
+        handleTv.setSingleLine(true);
+        nameCol.addView(handleTv);
+        top.addView(nameCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        top.addView(text("Profile", 12, TEXT_MUTED, false));
+        card.addView(top);
+
+        // Aligned 3-column stats row (Posts · Followers · Following)
+        if (info != null && (info.postsCount != null || info.followers != null || info.following != null)) {
+            vSpace(card, 16);
+            card.addView(divider(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.75f))));
+            vSpace(card, 14);
+            LinearLayout stats = row();
+            stats.addView(buildProfileStat(info.postsCount, "Posts"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            stats.addView(divider(), new LinearLayout.LayoutParams(Math.max(1, dp(0.75f)), dp(28)));
+            stats.addView(buildProfileStat(info.followers, "Followers"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            stats.addView(divider(), new LinearLayout.LayoutParams(Math.max(1, dp(0.75f)), dp(28)));
+            stats.addView(buildProfileStat(info.following, "Following"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            card.addView(stats);
+            vSpace(card, 14);
+            card.addView(divider(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.75f))));
+        }
+
+        // Bio
+        if (info != null && info.bio != null && !info.bio.isEmpty()) {
+            vSpace(card, 14);
+            TextView bioTv = text(info.bio, 13, TEXT_SECONDARY, false);
+            bioTv.setLineSpacing(dp(3), 1f);
+            card.addView(bioTv);
+        }
+
+        // Profile photo download action + live progress bar
+        if (!res.items.isEmpty()) {
+            final MediaResolver.Item avatarItem = res.items.get(0);
+            vSpace(card, 16);
+
+            LinearLayout progBlock = column();
+            progBlock.setVisibility(View.GONE);
+            vSpace(progBlock, 10);
+            LinearLayout progMeta = row();
+            TextView progLabel = text("Starting...", 12, TEXT_SECONDARY, false);
+            progMeta.addView(progLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView progPct = text("0%", 12, TEXT_PRIMARY, true);
+            progPct.setFontFeatureSettings("tnum");
+            progMeta.addView(progPct);
+            progBlock.addView(progMeta);
+            vSpace(progBlock, 6);
+            ProgressBar progBar = makeHorizontalBar(TEXT_PRIMARY);
+            progBlock.addView(progBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)));
+
+            Button dlBtn = primaryButton("Download profile photo");
+            final CardProgressViews cv = new CardProgressViews();
+            cv.container = progBlock;
+            cv.bar = progBar;
+            cv.label = progLabel;
+            cv.pct = progPct;
+            cv.actionBtn = dlBtn;
+            dlBtn.setOnClickListener(v -> {
+                String recId = startDownload(res, avatarItem, 1, false, cv);
+                if (recId != null) {
+                    itemRecordIds.put(avatarItem.url, recId);
+                    cardViews.put(recId, cv);
+                    renderBottomNav();
+                }
+            });
+            card.addView(dlBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
+            card.addView(progBlock);
+
+            String existingRec = itemRecordIds.get(avatarItem.url);
+            if (existingRec != null && activeProgress.containsKey(existingRec)) {
+                cardViews.put(existingRec, cv);
+                updateProgressViews(existingRec, activeProgress.get(existingRec), cv, false);
+            }
+        }
+        resultsContainer.addView(card, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
     private void renderResult(MediaResolver.Result res) {
         resultsContainer.removeAllViews();
         cardViews.clear();
         vSpace(resultsContainer, 16);
 
+        if (MediaResolver.KIND_PROFILE.equals(res.kind)) {
+            renderProfileResult(res);
+            return;
+        }
         // Header card with owner, caption, and Download all button for carousels
         LinearLayout metaCard = column();
         metaCard.setBackground(box(BG_CARD, 16, LINE));
@@ -1617,8 +1735,7 @@ public class MainActivity extends Activity {
         formats.setBackground(box(BG_CARD, 16, LINE));
         addFormatRow(formats, MediaResolver.KIND_REEL, "Reel", "instagram.com/reel/<code>/", true);
         addFormatRow(formats, MediaResolver.KIND_POST, "Post & Carousel", "instagram.com/p/<code>/", true);
-        addFormatRow(formats, MediaResolver.KIND_STORY, "Story", "instagram.com/stories/<user>/<id>", true);
-        addFormatRow(formats, MediaResolver.KIND_PROFILE, "Profile photo", "instagram.com/<user>/", false);
+        addFormatRow(formats, MediaResolver.KIND_PROFILE, "Profile", "instagram.com/<user>/", false);
         pageContainer.addView(formats);
 
         vSpace(pageContainer, 24);
@@ -1629,7 +1746,7 @@ public class MainActivity extends Activity {
         limits.setBackground(box(BG_CARD, 16, LINE));
         limits.setPadding(dp(16), dp(16), dp(16), dp(16));
         TextView body = text(
-            "instantz reads only publicly exposed metadata and embed pages. Private accounts and most stories require sign-in on Instagram and are not bypassed. Files download exactly as served: existing watermarks are not stripped and separate audio tracks are not merged.",
+            "instantz reads only publicly exposed metadata and embed pages at maximum available resolution. Private accounts and active stories require sign-in on Instagram and are not bypassed. Files download exactly as served: existing watermarks are not stripped and separate audio tracks are not merged.",
             13, TEXT_SECONDARY, false
         );
         body.setLineSpacing(dp(4), 1f);
@@ -1637,7 +1754,7 @@ public class MainActivity extends Activity {
         pageContainer.addView(limits);
 
         vSpace(pageContainer, 20);
-        pageContainer.addView(text("instantz 2.3 · Local · Ad-free", 12, TEXT_MUTED, false));
+        pageContainer.addView(text("instantz 2.5 · Local · Ad-free", 12, TEXT_MUTED, false));
         addCopyrightFooter(pageContainer);
     }
 

@@ -52,6 +52,25 @@ final class MediaResolver {
         }
     }
 
+    static final class ProfileInfo {
+        final String fullName;
+        final String followers;
+        final String following;
+        final String postsCount;
+        final String bio;
+        final ArrayList<Item> stories;
+
+        ProfileInfo(String fullName, String followers, String following, String postsCount,
+                    String bio, ArrayList<Item> stories) {
+            this.fullName = fullName;
+            this.followers = followers;
+            this.following = following;
+            this.postsCount = postsCount;
+            this.bio = bio;
+            this.stories = stories == null ? new ArrayList<>() : stories;
+        }
+    }
+
     static final class Result {
         final String kind;
         final String sourceUrl;
@@ -62,10 +81,17 @@ final class MediaResolver {
         final boolean thumbnailOnly;
         final String source;
         final ArrayList<Item> items;
+        final ProfileInfo profile;
 
         Result(String kind, String sourceUrl, String shortcode, String ownerUsername,
                String caption, double durationSeconds, boolean thumbnailOnly,
                String source, ArrayList<Item> items) {
+            this(kind, sourceUrl, shortcode, ownerUsername, caption, durationSeconds, thumbnailOnly, source, items, null);
+        }
+
+        Result(String kind, String sourceUrl, String shortcode, String ownerUsername,
+               String caption, double durationSeconds, boolean thumbnailOnly,
+               String source, ArrayList<Item> items, ProfileInfo profile) {
             this.kind = kind;
             this.sourceUrl = sourceUrl;
             this.shortcode = shortcode;
@@ -75,10 +101,11 @@ final class MediaResolver {
             this.thumbnailOnly = thumbnailOnly;
             this.source = source;
             this.items = items;
+            this.profile = profile;
         }
     }
 
-    private static final String USER_AGENT = "instantz/2.1 (personal media viewer)";
+    private static final String USER_AGENT = "instantz/2.5 (personal media viewer)";
     private static final Pattern SHARED_URL = Pattern.compile("https://(?:www\\.)?instagram\\.com/[^\\s<>\"']+", Pattern.CASE_INSENSITIVE);
     private static final Pattern MEDIA_PATH = Pattern.compile("^/(p|reel|reels|tv)/([A-Za-z0-9_-]+)/?$");
     private static final Pattern STORY_PATH = Pattern.compile("^/stories/([A-Za-z0-9_.]+)/([0-9]+)/?$");
@@ -146,6 +173,70 @@ final class MediaResolver {
         }
     }
 
+    private static final Pattern PROFILE_COUNTS = Pattern.compile("([0-9][0-9.,]*[KMBkmb]?)\\s+Followers?,?\\s+([0-9][0-9.,]*[KMBkmb]?)\\s+Following,?\\s+([0-9][0-9.,]*[KMBkmb]?)\\s+Posts?", Pattern.CASE_INSENSITIVE);
+    private static final Pattern BIO_QUOTE = Pattern.compile("on Instagram:\\s*\"(.*)\"\\s*$", Pattern.DOTALL | Pattern.CASE_INSENSITIVE);
+    private static final Pattern HTML_ENTITY = Pattern.compile("&#(x?[0-9A-Fa-f]+);");
+
+    private static String decodeEntities(String input) {
+        if (input == null) return null;
+        String s = input
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#039;", "'")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ");
+        Matcher m = HTML_ENTITY.matcher(s);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            try {
+                String code = m.group(1);
+                int cp = code.startsWith("x") || code.startsWith("X")
+                    ? Integer.parseInt(code.substring(1), 16)
+                    : Integer.parseInt(code);
+                m.appendReplacement(sb, Matcher.quoteReplacement(new String(Character.toChars(cp))));
+            } catch (Exception ignored) {
+                m.appendReplacement(sb, Matcher.quoteReplacement(m.group(0)));
+            }
+        }
+        m.appendTail(sb);
+        return sb.toString().trim();
+    }
+
+    static ProfileInfo parseProfileMeta(String ogTitle, String ogDescription, String metaDescription) {
+        String fullName = null;
+        if (ogTitle != null) {
+            String t = decodeEntities(ogTitle);
+            int paren = t.indexOf(" (@");
+            if (paren > 0) fullName = t.substring(0, paren).trim();
+        }
+        String followers = null;
+        String following = null;
+        String postsCount = null;
+        String statsSource = ogDescription != null ? decodeEntities(ogDescription)
+            : (metaDescription != null ? decodeEntities(metaDescription) : null);
+        if (statsSource != null) {
+            Matcher cm = PROFILE_COUNTS.matcher(statsSource);
+            if (cm.find()) {
+                followers = cm.group(1);
+                following = cm.group(2);
+                postsCount = cm.group(3);
+            }
+        }
+        String bio = null;
+        if (metaDescription != null) {
+            String decoded = decodeEntities(metaDescription);
+            Matcher bm = BIO_QUOTE.matcher(decoded);
+            if (bm.find()) {
+                String candidate = bm.group(1).trim();
+                if (!candidate.isEmpty()) bio = candidate;
+            }
+        }
+        return new ProfileInfo(fullName, followers, following, postsCount, bio, new ArrayList<>());
+    }
+
     static Result resolve(String input) throws Exception {
         ParsedLink link = parseLink(input);
         if (KIND_POST.equals(link.kind) || KIND_REEL.equals(link.kind)) {
@@ -165,7 +256,8 @@ final class MediaResolver {
             pageResult.durationSeconds,
             pageResult.thumbnailOnly,
             "page",
-            pageResult.items
+            pageResult.items,
+            pageResult.profile
         );
     }
 
@@ -260,30 +352,60 @@ final class MediaResolver {
     }
 
     private static String pickDisplayUrl(JSONObject node) {
-        String best = nonEmpty(node, "display_url");
+        String best = cleanUrl(nonEmpty(node, "display_url"));
+        JSONObject dims = node.optJSONObject("dimensions");
+        long maxArea = -1L;
+        if (best != null && mediaHost(best) && dims != null) {
+            long dw = dims.optLong("width", 0);
+            long dh = dims.optLong("height", 0);
+            if (dw > 0 && dh > 0) maxArea = dw * dh;
+        }
         JSONArray res = node.optJSONArray("display_resources");
         if (res != null && res.length() > 0) {
-            int maxW = -1;
             for (int i = 0; i < res.length(); i++) {
                 JSONObject r = res.optJSONObject(i);
                 if (r == null) continue;
-                int w = r.optInt("config_width", 0);
+                long w = r.optLong("config_width", 0);
+                long h = r.optLong("config_height", 0);
+                long area = w > 0 && h > 0 ? w * h : 0;
                 String u = cleanUrl(nonEmpty(r, "src"));
-                if (u != null && mediaHost(u) && w >= maxW) {
-                    maxW = w;
+                // Strict '>' keeps the uncropped full aspect ratio when widths tie (e.g. 540x960 vs 540x540).
+                if (u != null && mediaHost(u) && area > maxArea) {
+                    maxArea = area;
                     best = u;
                 }
             }
         }
-        return cleanUrl(best);
+        return best;
     }
 
     private static String pickThumbnailUrl(JSONObject node) {
+        // Prefer full-ratio uncropped display_url over square-cropped thumbnail_src.
+        String display = pickDisplayUrl(node);
+        if (display != null && mediaHost(display)) return display;
         String thumb = cleanUrl(nonEmpty(node, "thumbnail_src"));
         if (thumb != null && mediaHost(thumb)) return thumb;
-        String display = cleanUrl(nonEmpty(node, "display_url"));
-        if (display != null && mediaHost(display)) return display;
         return null;
+    }
+
+    private static String pickBestCandidate(JSONArray arr) {
+        if (arr == null || arr.length() == 0) return null;
+        String best = null;
+        long maxArea = -1L;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) continue;
+            String u = cleanUrl(nonEmpty(obj, "url"));
+            if (u == null || !mediaHost(u)) continue;
+            long w = obj.optLong("width", 0);
+            long h = obj.optLong("height", 0);
+            long area = w > 0 && h > 0 ? w * h : 0;
+            if (best == null || area > maxArea) {
+                maxArea = area;
+                best = u;
+            }
+        }
+        return best;
     }
 
     private static String extractCaption(JSONObject sm) {
@@ -368,13 +490,10 @@ final class MediaResolver {
             return;
         }
         if (isVideo) {
-            JSONArray versions = node.optJSONArray("video_versions");
-            if (versions != null && versions.length() > 0) {
-                String v = cleanUrl(nonEmpty(versions.optJSONObject(0), "url"));
-                if (v != null && mediaHost(v) && seen.add(v)) {
-                    out.add(new Item(v, thumb, true, w, h));
-                    return;
-                }
+            String v = pickBestCandidate(node.optJSONArray("video_versions"));
+            if (v != null && seen.add(v)) {
+                out.add(new Item(v, thumb, true, w, h));
+                return;
             }
         }
         String displayUrl = pickDisplayUrl(node);
@@ -411,15 +530,15 @@ final class MediaResolver {
                 String video = nonEmpty(obj, "video_url");
                 if (video == null) video = nonEmpty(obj, "contentUrl");
                 if (video != null) addSimple(out, seen, video, true, cleanUrl(nonEmpty(obj, "thumbnail_src")));
-                JSONArray videos = obj.optJSONArray("video_versions");
-                if (videos != null && videos.length() > 0 && videos.optJSONObject(0) != null) {
-                    addSimple(out, seen, nonEmpty(videos.optJSONObject(0), "url"), true, null);
+                String bestVideo = pickBestCandidate(obj.optJSONArray("video_versions"));
+                if (bestVideo != null) {
+                    addSimple(out, seen, bestVideo, true, null);
                 }
                 JSONObject versions = obj.optJSONObject("image_versions2");
                 JSONArray candidates = versions == null ? null : versions.optJSONArray("candidates");
-                if (video == null && videos == null && !obj.optBoolean("is_video")
-                        && candidates != null && candidates.length() > 0 && candidates.optJSONObject(0) != null) {
-                    addSimple(out, seen, nonEmpty(candidates.optJSONObject(0), "url"), false, null);
+                if (video == null && bestVideo == null && !obj.optBoolean("is_video")) {
+                    String bestImg = pickBestCandidate(candidates);
+                    if (bestImg != null) addSimple(out, seen, bestImg, false, null);
                 }
             }
             for (Iterator<String> it = obj.keys(); it.hasNext();) {
@@ -453,6 +572,8 @@ final class MediaResolver {
         String ogImage = null;
         String ogVideo = null;
         String ogTitle = null;
+        String ogDescription = null;
+        String metaDescription = null;
         Matcher metas = META.matcher(page);
         while (metas.find()) {
             String key = null;
@@ -466,6 +587,8 @@ final class MediaResolver {
             if ("og:image".equals(key)) ogImage = content;
             if ("og:video".equals(key) || "og:video:secure_url".equals(key)) ogVideo = content;
             if ("og:title".equals(key)) ogTitle = content;
+            if ("og:description".equals(key)) ogDescription = content;
+            if ("description".equals(key)) metaDescription = content;
         }
         if (out.isEmpty()) {
             if (!profile && ogVideo != null) {
@@ -483,8 +606,9 @@ final class MediaResolver {
             }
         }
         boolean thumbOnly = KIND_REEL.equals(kind) && !out.isEmpty() && !hasVideo;
-        String caption = ogTitle == null ? null : ogTitle.replace("&amp;", "&").replace("&#064;", "@").replace("&quot;", "\"").replace("&#x2022;", "·");
+        String caption = decodeEntities(ogTitle);
         if (caption != null && caption.length() > 140) caption = caption.substring(0, 140).trim() + "…";
-        return new Result(kind, null, null, ownerHolder[0], caption, 0, thumbOnly, "page", out);
+        ProfileInfo profileInfo = profile ? parseProfileMeta(ogTitle, ogDescription, metaDescription) : null;
+        return new Result(kind, null, null, ownerHolder[0], caption, 0, thumbOnly, "page", out, profileInfo);
     }
 }
