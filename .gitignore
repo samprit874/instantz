@@ -1,0 +1,10 @@
+android/build/
+__pycache__/
+*.pyc
+*.class
+*.dex
+*.keystore
+*.idsig
+*.apk
+.DS_Store
+Thumbs.db
